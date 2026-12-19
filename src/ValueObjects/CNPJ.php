@@ -51,7 +51,7 @@ final class CNPJ
     }
 
     /**
-     * Get masked CNPJ (**.***.***/0000-00)
+     * Get masked CNPJ (formato com asteriscos, sufixo /0000-00)
      */
     public function masked(): string
     {
@@ -64,7 +64,7 @@ final class CNPJ
     }
 
     /**
-     * Get partially masked CNPJ (**.***.***/**00-00)
+     * Get partially masked CNPJ (asteriscos + sufixo /**00-00)
      */
     public function partialMasked(): string
     {
