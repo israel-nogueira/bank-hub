@@ -3,7 +3,7 @@
 namespace IsraelNogueira\PaymentHub\Tests\Integration;
 
 use IsraelNogueira\PaymentHub\PaymentHub;
-use IsraelNogueira\PaymentHub\Gateways\FakeBankGateway;
+use IsraelNogueira\PaymentHub\Gateways\FakeBank\FakeBankGateway;
 use IsraelNogueira\PaymentHub\DataObjects\Requests\PixPaymentRequest;
 use IsraelNogueira\PaymentHub\DataObjects\Requests\CreditCardPaymentRequest;
 use IsraelNogueira\PaymentHub\DataObjects\Requests\BoletoPaymentRequest;
@@ -22,7 +22,7 @@ class FakeBankGatewayTest extends TestCase
 
     public function testCreatePixPayment(): void
     {
-        $request = new PixPaymentRequest(
+        $request = PixPaymentRequest::create(
             amount: 100.50,
             currency: 'BRL',
             description: 'Test payment',
@@ -35,13 +35,13 @@ class FakeBankGatewayTest extends TestCase
 
         $this->assertTrue($response->success);
         $this->assertNotEmpty($response->transactionId);
-        $this->assertEquals(100.50, $response->amount);
-        $this->assertEquals('BRL', $response->currency);
+        $this->assertEquals(100.50, $response->getAmount());
+        $this->assertEquals('BRL', $response->getCurrency());
     }
 
     public function testGetPixQrCode(): void
     {
-        $request = new PixPaymentRequest(
+        $request = PixPaymentRequest::create(
             amount: 100.50,
             currency: 'BRL',
             description: 'Test payment',
@@ -58,7 +58,7 @@ class FakeBankGatewayTest extends TestCase
 
     public function testCreateCreditCardPayment(): void
     {
-        $request = new CreditCardPaymentRequest(
+        $request = CreditCardPaymentRequest::create(
             amount: 250.00,
             currency: 'BRL',
             cardNumber: '4111111111111111',
@@ -75,12 +75,12 @@ class FakeBankGatewayTest extends TestCase
 
         $this->assertTrue($response->success);
         $this->assertNotEmpty($response->transactionId);
-        $this->assertEquals(250.00, $response->amount);
+        $this->assertEquals(250.00, $response->getAmount());
     }
 
     public function testCreateBoleto(): void
     {
-        $request = new BoletoPaymentRequest(
+        $request = BoletoPaymentRequest::create(
             amount: 500.00,
             currency: 'BRL',
             dueDate: '2026-03-15',
@@ -94,12 +94,12 @@ class FakeBankGatewayTest extends TestCase
 
         $this->assertTrue($response->success);
         $this->assertNotEmpty($response->transactionId);
-        $this->assertEquals(500.00, $response->amount);
+        $this->assertEquals(500.00, $response->getAmount());
     }
 
     public function testGetBoletoUrl(): void
     {
-        $request = new BoletoPaymentRequest(
+        $request = BoletoPaymentRequest::create(
             amount: 500.00,
             currency: 'BRL',
             dueDate: '2026-03-15',
@@ -118,7 +118,7 @@ class FakeBankGatewayTest extends TestCase
 
     public function testCreateSubscription(): void
     {
-        $request = new SubscriptionRequest(
+        $request = SubscriptionRequest::create(
             amount: 99.90,
             currency: 'BRL',
             interval: 'monthly',
@@ -135,7 +135,7 @@ class FakeBankGatewayTest extends TestCase
 
     public function testCancelSubscription(): void
     {
-        $request = new SubscriptionRequest(
+        $request = SubscriptionRequest::create(
             amount: 99.90,
             currency: 'BRL',
             interval: 'monthly',
@@ -152,7 +152,7 @@ class FakeBankGatewayTest extends TestCase
 
     public function testGetTransactionStatus(): void
     {
-        $request = new PixPaymentRequest(
+        $request = PixPaymentRequest::create(
             amount: 100.50,
             currency: 'BRL',
             description: 'Test payment',
@@ -170,7 +170,7 @@ class FakeBankGatewayTest extends TestCase
 
     public function testRefund(): void
     {
-        $pixRequest = new PixPaymentRequest(
+        $pixRequest = PixPaymentRequest::create(
             amount: 100.50,
             currency: 'BRL',
             description: 'Test payment',
@@ -181,7 +181,7 @@ class FakeBankGatewayTest extends TestCase
 
         $payment = $this->hub->createPixPayment($pixRequest);
 
-        $refundRequest = new RefundRequest(
+        $refundRequest = RefundRequest::create(
             transactionId: $payment->transactionId,
             amount: 100.50,
             reason: 'Customer request'
@@ -216,5 +216,25 @@ class FakeBankGatewayTest extends TestCase
 
         $this->assertNotEmpty($token);
         $this->assertStringContainsString('FAKE_TOKEN_', $token);
+    }
+
+    /**
+     * Mutacoes em IDs inexistentes falham (nao sucesso silencioso).
+     */
+    public function testCaptureMissingPreAuthFails(): void
+    {
+        $r = $this->hub->capturePreAuthorization('FAKE_MISSING_1');
+        $this->assertFalse($r->success);
+    }
+
+    /**
+     * Transferencia sem fundos falha (nunca negativar).
+     */
+    public function testTransferWithoutFundsFails(): void
+    {
+        $w1 = $this->hub->createWallet(\IsraelNogueira\PaymentHub\DataObjects\Requests\WalletRequest::create(customerId: 'cust_test_1', name: 'Carteira A'));
+        $w2 = $this->hub->createWallet(\IsraelNogueira\PaymentHub\DataObjects\Requests\WalletRequest::create(customerId: 'cust_test_1', name: 'Carteira B'));
+        $r = $this->hub->transferBetweenWallets($w1->walletId, $w2->walletId, \IsraelNogueira\PaymentHub\ValueObjects\Money::from(999999.00));
+        $this->assertFalse($r->success);
     }
 }

@@ -21,7 +21,7 @@ class FakeBankStorage
 
     public function __construct(?string $storagePath = null)
     {
-        $this->storagePath = $storagePath ?? __DIR__ . '/../../storage/fakebank';
+        $this->storagePath = $storagePath ?? sys_get_temp_dir() . '/paymenthub-fakebank'; // fora do pacote: funciona como dependencia
         $this->ensureStorageExists();
     }
 
@@ -158,8 +158,8 @@ class FakeBankStorage
      */
     private function ensureStorageExists(): void
     {
-        if (!is_dir($this->storagePath)) {
-            mkdir($this->storagePath, 0755, true);
+        if (!is_dir($this->storagePath) && !mkdir($this->storagePath, 0755, true) && !is_dir($this->storagePath)) {
+            throw new \RuntimeException("FakeBankStorage: cannot create directory {$this->storagePath}");
         }
         
         foreach (self::TYPES as $type) {
@@ -185,7 +185,10 @@ class FakeBankStorage
     {
         $file = $this->getFilePath($type);
         $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
-        
-        return file_put_contents($file, $json) !== false;
+        if ($json === false) {
+            return false;
+        }
+
+        return file_put_contents($file, $json, LOCK_EX) !== false; // LOCK_EX: escrita atomica
     }
 }

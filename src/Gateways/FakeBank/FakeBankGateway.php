@@ -37,6 +37,9 @@ class FakeBankGateway implements PaymentGatewayInterface
     private FakeBankStorage $storage;
     private float $balance = 10000.00;
 
+    /**
+     * FakeBank: __construct (simulador em arquivo).
+    */
     public function __construct(?string $storagePath = null)
     {
         $this->storage = new FakeBankStorage($storagePath);
@@ -44,6 +47,9 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== PAGAMENTO GENÉRICO ====================
 
+    /**
+     * FakeBank: createPayment (simulador em arquivo).
+    */
     public function createPayment(array $data): PaymentResponse
     {
         if (isset($data['pixKey']) || ($data['paymentMethod'] ?? null) === 'pix') {
@@ -98,9 +104,12 @@ class FakeBankGateway implements PaymentGatewayInterface
     }
 
     // ==================== PIX ====================
+    /**
+     * FakeBank: createPixPayment (simulador em arquivo).
+    */
     public function createPixPayment(PixPaymentRequest $request): PaymentResponse
     {
-        $transactionId = 'FAKE_PIX_' . uniqid();
+        $transactionId = 'FAKE_PIX_' . bin2hex(random_bytes(8));
         
         $data = [
             'type' => 'pix',
@@ -130,12 +139,18 @@ class FakeBankGateway implements PaymentGatewayInterface
     }
 
     
+    /**
+     * FakeBank: getPixQrCode (simulador em arquivo).
+    */
     public function getPixQrCode(string $transactionId): string
     {
         $transaction = $this->storage->get('transactions', $transactionId);
         return $transaction['qr_code'] ?? '';
     }
 
+    /**
+     * FakeBank: getPixCopyPaste (simulador em arquivo).
+    */
     public function getPixCopyPaste(string $transactionId): string
     {
         $transaction = $this->storage->get('transactions', $transactionId);
@@ -144,9 +159,12 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== CARTÃO DE CRÉDITO ====================
     
+    /**
+     * FakeBank: createCreditCardPayment (simulador em arquivo).
+    */
     public function createCreditCardPayment(CreditCardPaymentRequest $request): PaymentResponse
     {
-        $transactionId = 'FAKE_CC_' . uniqid();
+        $transactionId = 'FAKE_CC_' . bin2hex(random_bytes(8));
         
         // Número do cartão (só existe quando não veio via token)
         $cardNumber = $request->cardNumber?->value() ?? '';
@@ -177,9 +195,12 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: tokenizeCard (simulador em arquivo).
+    */
     public function tokenizeCard(array $cardData): string
     {
-        $token = 'FAKE_TOKEN_' . uniqid();
+        $token = 'FAKE_TOKEN_' . bin2hex(random_bytes(8));
         
         $tokenData = [
             'card_number_last4' => substr($cardData['number'] ?? '', -4),
@@ -195,16 +216,26 @@ class FakeBankGateway implements PaymentGatewayInterface
         return $token;
     }
 
+    /**
+     * FakeBank: capturePreAuthorization (simulador em arquivo).
+    */
     public function capturePreAuthorization(string $transactionId, ?Money $amount = null): PaymentResponse
     {
         $transaction = $this->storage->get('transactions', $transactionId);
-        
-        if ($transaction) {
-            $this->storage->update('transactions', $transactionId, [
-                'status' => 'captured',
-                'captured_amount' => $amount?->amount() ?? $transaction['amount']
-            ]);
+        if (!$transaction) {
+            return PaymentResponse::create(
+                success: false,
+                transactionId: $transactionId,
+                status: 'failed',
+                message: 'capturePreAuthorization failed: transaction not found',
+                rawResponse: []
+            );
         }
+        
+        $this->storage->update('transactions', $transactionId, [
+            'status' => 'captured',
+            'captured_amount' => $amount?->amount() ?? $transaction['amount']
+        ]);
         
         return PaymentResponse::create(
             success: true,
@@ -218,15 +249,25 @@ class FakeBankGateway implements PaymentGatewayInterface
     }
     
 
+    /**
+     * FakeBank: cancelPreAuthorization (simulador em arquivo).
+    */
     public function cancelPreAuthorization(string $transactionId): PaymentResponse
     {
         $transaction = $this->storage->get('transactions', $transactionId);
-        
-        if ($transaction) {
-            $this->storage->update('transactions', $transactionId, [
-                'status' => 'cancelled'
-            ]);
+        if (!$transaction) {
+            return PaymentResponse::create(
+                success: false,
+                transactionId: $transactionId,
+                status: 'failed',
+                message: 'cancelPreAuthorization failed: transaction not found',
+                rawResponse: []
+            );
         }
+        
+        $this->storage->update('transactions', $transactionId, [
+            'status' => 'cancelled'
+        ]);
         
         return PaymentResponse::create(
             success: true,
@@ -241,9 +282,12 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== CARTÃO DE DÉBITO ====================
     
+    /**
+     * FakeBank: createDebitCardPayment (simulador em arquivo).
+    */
     public function createDebitCardPayment(DebitCardPaymentRequest $request): PaymentResponse
     {
-        $transactionId = 'FAKE_DC_' . uniqid();
+        $transactionId = 'FAKE_DC_' . bin2hex(random_bytes(8));
 
         $cardNumber = $request->cardNumber?->value() ?? '';
         
@@ -271,9 +315,12 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== BOLETO ====================
     
+    /**
+     * FakeBank: createBoleto (simulador em arquivo).
+    */
     public function createBoleto(BoletoPaymentRequest $request): PaymentResponse
     {
-        $transactionId = 'FAKE_BOLETO_' . uniqid();
+        $transactionId = 'FAKE_BOLETO_' . bin2hex(random_bytes(8));
         
         $data = [
             'type' => 'boleto',
@@ -300,12 +347,18 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: getBoletoUrl (simulador em arquivo).
+    */
     public function getBoletoUrl(string $transactionId): string
     {
         $transaction = $this->storage->get('transactions', $transactionId);
         return $transaction['url'] ?? '';
     }
 
+    /**
+     * FakeBank: cancelBoleto (simulador em arquivo).
+    */
     public function cancelBoleto(string $transactionId): PaymentResponse
     {
         $transaction = $this->storage->get('transactions', $transactionId);
@@ -329,9 +382,12 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== ASSINATURAS/RECORRÊNCIA ====================
     
+    /**
+     * FakeBank: createSubscription (simulador em arquivo).
+    */
     public function createSubscription(SubscriptionRequest $request): SubscriptionResponse
     {
-        $subscriptionId = 'FAKE_SUB_' . uniqid();
+        $subscriptionId = 'FAKE_SUB_' . bin2hex(random_bytes(8));
         
         $data = [
             'amount' => $request->getAmount(),
@@ -356,66 +412,109 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: cancelSubscription (simulador em arquivo).
+    */
     public function cancelSubscription(string $subscriptionId): SubscriptionResponse
     {
         $subscription = $this->storage->get('subscriptions', $subscriptionId);
-        
-        if ($subscription) {
-            $this->storage->update('subscriptions', $subscriptionId, [
-                'status' => 'cancelled'
-            ]);
+        if (!$subscription) {
+            return new SubscriptionResponse(
+                success: false,
+                subscriptionId: $subscriptionId,
+                status: 'cancelled',
+                message: 'Subscription not found',
+                rawResponse: []
+            );
         }
+        
+        $this->storage->update('subscriptions', $subscriptionId, [
+            'status' => 'cancelled'
+        ]);
         
         return new SubscriptionResponse(
             success: true,
             subscriptionId: $subscriptionId,
             status: 'cancelled',
             message: 'Subscription cancelled',
-            rawResponse: $subscription ?? []
+            rawResponse: $subscription
         );
     }
 
+    /**
+     * FakeBank: suspendSubscription (simulador em arquivo).
+    */
     public function suspendSubscription(string $subscriptionId): SubscriptionResponse
     {
         $subscription = $this->storage->get('subscriptions', $subscriptionId);
-        
-        if ($subscription) {
-            $this->storage->update('subscriptions', $subscriptionId, [
-                'status' => 'suspended'
-            ]);
+        if (!$subscription) {
+            return new SubscriptionResponse(
+                success: false,
+                subscriptionId: $subscriptionId,
+                status: 'suspended',
+                message: 'Subscription not found',
+                rawResponse: []
+            );
         }
+        
+        $this->storage->update('subscriptions', $subscriptionId, [
+            'status' => 'suspended'
+        ]);
         
         return new SubscriptionResponse(
             success: true,
             subscriptionId: $subscriptionId,
             status: 'suspended',
             message: 'Subscription suspended',
-            rawResponse: $subscription ?? []
+            rawResponse: $subscription
         );
     }
 
+    /**
+     * FakeBank: reactivateSubscription (simulador em arquivo).
+    */
     public function reactivateSubscription(string $subscriptionId): SubscriptionResponse
     {
         $subscription = $this->storage->get('subscriptions', $subscriptionId);
-        
-        if ($subscription) {
-            $this->storage->update('subscriptions', $subscriptionId, [
-                'status' => 'active'
-            ]);
+        if (!$subscription) {
+            return new SubscriptionResponse(
+                success: false,
+                subscriptionId: $subscriptionId,
+                status: 'active',
+                message: 'Subscription not found',
+                rawResponse: []
+            );
         }
+        
+        $this->storage->update('subscriptions', $subscriptionId, [
+            'status' => 'active'
+        ]);
         
         return new SubscriptionResponse(
             success: true,
             subscriptionId: $subscriptionId,
             status: 'active',
             message: 'Subscription reactivated',
-            rawResponse: $subscription ?? []
+            rawResponse: $subscription
         );
     }
 
+    /**
+     * FakeBank: updateSubscription (simulador em arquivo).
+    */
     public function updateSubscription(string $subscriptionId, array $data): SubscriptionResponse
     {
-        $this->storage->update('subscriptions', $subscriptionId, $data);
+        $ok = $this->storage->update('subscriptions', $subscriptionId, $data);
+
+        if (!$ok) {
+            return new SubscriptionResponse(
+                success: false,
+                subscriptionId: $subscriptionId,
+                status: 'not_found',
+                message: 'Subscription not found',
+                rawResponse: []
+            );
+        }
         
         return new SubscriptionResponse(
             success: true,
@@ -428,6 +527,9 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== TRANSAÇÕES ====================
     
+    /**
+     * FakeBank: getTransactionStatus (simulador em arquivo).
+    */
     public function getTransactionStatus(string $transactionId): TransactionStatusResponse
     {
         $transaction = $this->storage->get('transactions', $transactionId);
@@ -442,6 +544,9 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: listTransactions (simulador em arquivo).
+    */
     public function listTransactions(array $filters = []): array
     {
         return $this->storage->find('transactions', $filters);
@@ -449,12 +554,26 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== ESTORNOS E CHARGEBACKS ====================
     
+    /**
+     * FakeBank: refund (simulador em arquivo).
+    */
     public function refund(RefundRequest $request): RefundResponse
     {
-        $refundId = 'FAKE_REFUND_' . uniqid();
+        $refundId = 'FAKE_REFUND_' . bin2hex(random_bytes(8));
         
         // Busca transação original
         $transaction = $this->storage->get('transactions', $request->transactionId);
+        if (!$transaction) {
+            return new RefundResponse(
+                success: false,
+                refundId: '',
+                transactionId: $request->transactionId,
+                money: Money::zero(),
+                status: PaymentStatus::FAILED,
+                message: 'Transaction not found',
+                rawResponse: []
+            );
+        }
         
         // Verifica se é estorno parcial
         $isPartialRefund = $request->isPartialRefund();
@@ -486,9 +605,30 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: partialRefund (simulador em arquivo).
+    */
     public function partialRefund(string $transactionId, Money $amount): RefundResponse
     {
-        $refundId = 'FAKE_REFUND_' . uniqid();
+        $refundId = 'FAKE_REFUND_' . bin2hex(random_bytes(8));
+        $transaction = $this->storage->get('transactions', $transactionId);
+        $fail = function (string $msg) use ($transactionId, $amount): RefundResponse {
+            return new RefundResponse(
+                success: false,
+                refundId: '',
+                transactionId: $transactionId,
+                money: $amount,
+                status: PaymentStatus::FAILED,
+                message: $msg,
+                rawResponse: []
+            );
+        };
+        if (!$transaction) {
+            return $fail('Transaction not found');
+        }
+        if ($amount->amount() > ($transaction['amount'] ?? 0)) {
+            return $fail('Refund exceeds original amount');
+        }
         
         $data = [
             'transaction_id' => $transactionId,
@@ -510,11 +650,17 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: getChargebacks (simulador em arquivo).
+    */
     public function getChargebacks(array $filters = []): array
     {
         return [];
     }
 
+    /**
+     * FakeBank: disputeChargeback (simulador em arquivo).
+    */
     public function disputeChargeback(string $chargebackId, array $evidence): PaymentResponse
     {
         return PaymentResponse::create(
@@ -530,9 +676,12 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== SPLIT DE PAGAMENTO ====================
     
+    /**
+     * FakeBank: createSplitPayment (simulador em arquivo).
+    */
     public function createSplitPayment(SplitPaymentRequest $request): PaymentResponse
     {
-        $transactionId = 'FAKE_SPLIT_' . uniqid();
+        $transactionId = 'FAKE_SPLIT_' . bin2hex(random_bytes(8));
         
         $data = [
             'type' => 'split_payment',
@@ -556,9 +705,12 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== SUB-CONTAS ====================
     
+    /**
+     * FakeBank: createSubAccount (simulador em arquivo).
+    */
     public function createSubAccount(SubAccountRequest $request): SubAccountResponse
     {
-        $subAccountId = 'FAKE_SUB_ACC_' . uniqid();
+        $subAccountId = 'FAKE_SUB_ACC_' . bin2hex(random_bytes(8));
         
         $data = [
             'name' => $request->name,
@@ -578,6 +730,9 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: updateSubAccount (simulador em arquivo).
+    */
     public function updateSubAccount(string $subAccountId, array $data): SubAccountResponse
     {
         $this->storage->update('sub_accounts', $subAccountId, $data);
@@ -591,6 +746,9 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: getSubAccount (simulador em arquivo).
+    */
     public function getSubAccount(string $subAccountId): SubAccountResponse
     {
         $subAccount = $this->storage->get('sub_accounts', $subAccountId);
@@ -604,6 +762,9 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: activateSubAccount (simulador em arquivo).
+    */
     public function activateSubAccount(string $subAccountId): SubAccountResponse
     {
         $this->storage->update('sub_accounts', $subAccountId, ['status' => 'active']);
@@ -617,6 +778,9 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: deactivateSubAccount (simulador em arquivo).
+    */
     public function deactivateSubAccount(string $subAccountId): SubAccountResponse
     {
         $this->storage->update('sub_accounts', $subAccountId, ['status' => 'inactive']);
@@ -632,9 +796,12 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== WALLETS ====================
     
+    /**
+     * FakeBank: createWallet (simulador em arquivo).
+    */
     public function createWallet(WalletRequest $request): WalletResponse
     {
-        $walletId = 'FAKE_WALLET_' . uniqid();
+        $walletId = 'FAKE_WALLET_' . bin2hex(random_bytes(8));
         $data = [
             'customer_id' => $request->customerId ?? null,
             'balance' => 0.0,
@@ -653,6 +820,9 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: addBalance (simulador em arquivo).
+    */
     public function addBalance(string $walletId, Money $amount): WalletResponse
     {
         $wallet = $this->storage->get('wallets', $walletId);
@@ -681,11 +851,24 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: deductBalance (simulador em arquivo).
+    */
     public function deductBalance(string $walletId, Money $amount): WalletResponse
     {
         $wallet = $this->storage->get('wallets', $walletId);
         
         if ($wallet) {
+            if (($wallet['balance'] ?? 0) < $amount->amount()) {
+                return new WalletResponse(
+                    success: false,
+                    walletId: $walletId,
+                    balance: ($wallet['balance'] ?? 0),
+                    currency: $wallet['currency'] ?? 'BRL',
+                    message: 'Insufficient funds',
+                    rawResponse: []
+                );
+            }
             $newBalance = ($wallet['balance'] ?? 0) - $amount->amount();
             $this->storage->update('wallets', $walletId, ['balance' => $newBalance]);
             
@@ -709,6 +892,9 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: getWalletBalance (simulador em arquivo).
+    */
     public function getWalletBalance(string $walletId): BalanceResponse
     {
         $wallet = $this->storage->get('wallets', $walletId);
@@ -723,9 +909,34 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: transferBetweenWallets (simulador em arquivo).
+    */
     public function transferBetweenWallets(string $fromWalletId, string $toWalletId, Money $amount): TransferResponse
     {
-        $transferId = 'FAKE_TRANSFER_' . uniqid();
+        $transferId = 'FAKE_TRANSFER_' . bin2hex(random_bytes(8));
+        $from = $this->storage->get('wallets', $fromWalletId);
+        $to = $this->storage->get('wallets', $toWalletId);
+        if (!$from || !$to) {
+            return new TransferResponse(
+                success: false,
+                transferId: $transferId,
+                money: $amount,
+                status: PaymentStatus::FAILED,
+                message: 'Wallet not found',
+                rawResponse: []
+            );
+        }
+        if (($from['balance'] ?? 0) < $amount->amount()) {
+            return new TransferResponse(
+                success: false,
+                transferId: $transferId,
+                money: $amount,
+                status: PaymentStatus::FAILED,
+                message: 'Insufficient funds',
+                rawResponse: []
+            );
+        }
         
         $this->deductBalance($fromWalletId, $amount);
         $this->addBalance($toWalletId, $amount);
@@ -751,9 +962,12 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== ESCROW (CUSTÓDIA) ====================
     
+    /**
+     * FakeBank: holdInEscrow (simulador em arquivo).
+    */
     public function holdInEscrow(EscrowRequest $request): EscrowResponse
     {
-        $escrowId = 'FAKE_ESCROW_' . uniqid();
+        $escrowId = 'FAKE_ESCROW_' . bin2hex(random_bytes(8));
         
         $data = [
             'amount' => $request->getAmount(),
@@ -773,13 +987,24 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: releaseEscrow (simulador em arquivo).
+    */
     public function releaseEscrow(string $escrowId): EscrowResponse
     {
         $escrow = $this->storage->get('escrows', $escrowId);
-        
-        if ($escrow) {
-            $this->storage->update('escrows', $escrowId, ['status' => 'released']);
+        if (!$escrow) {
+            return new EscrowResponse(
+                success: false,
+                escrowId: $escrowId,
+                amount: null,
+                status: 'not_found',
+                message: 'Escrow not found',
+                rawResponse: []
+            );
         }
+        
+        $this->storage->update('escrows', $escrowId, ['status' => 'released']);
         
         return new EscrowResponse(
             success: true,
@@ -787,21 +1012,42 @@ class FakeBankGateway implements PaymentGatewayInterface
             amount: $escrow['amount'] ?? null,
             status: 'released',
             message: 'Escrow released',
-            rawResponse: $escrow ?? []
+            rawResponse: $escrow
         );
     }
 
+    /**
+     * FakeBank: partialReleaseEscrow (simulador em arquivo).
+    */
     public function partialReleaseEscrow(string $escrowId, Money $amount): EscrowResponse
     {
         $escrow = $this->storage->get('escrows', $escrowId);
-        
-        if ($escrow) {
-            $newAmount = ($escrow['amount'] ?? 0) - $amount->amount();
-            $this->storage->update('escrows', $escrowId, [
-                'amount' => $newAmount,
-                'status' => 'partially_released'
-            ]);
+        if (!$escrow) {
+            return new EscrowResponse(
+                success: false,
+                escrowId: $escrowId,
+                amount: null,
+                status: 'not_found',
+                message: 'Escrow not found',
+                rawResponse: []
+            );
         }
+        if ($amount->amount() > ($escrow['amount'] ?? 0)) {
+            return new EscrowResponse(
+                success: false,
+                escrowId: $escrowId,
+                amount: $escrow['amount'] ?? null,
+                status: $escrow['status'] ?? 'held',
+                message: 'Release exceeds held amount',
+                rawResponse: []
+            );
+        }
+        
+        $newAmount = ($escrow['amount'] ?? 0) - $amount->amount();
+        $this->storage->update('escrows', $escrowId, [
+            'amount' => $newAmount,
+            'status' => 'partially_released'
+        ]);
         
         return new EscrowResponse(
             success: true,
@@ -813,13 +1059,24 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: cancelEscrow (simulador em arquivo).
+    */
     public function cancelEscrow(string $escrowId): EscrowResponse
     {
         $escrow = $this->storage->get('escrows', $escrowId);
-        
-        if ($escrow) {
-            $this->storage->update('escrows', $escrowId, ['status' => 'cancelled']);
+        if (!$escrow) {
+            return new EscrowResponse(
+                success: false,
+                escrowId: $escrowId,
+                amount: null,
+                status: 'not_found',
+                message: 'Escrow not found',
+                rawResponse: []
+            );
         }
+        
+        $this->storage->update('escrows', $escrowId, ['status' => 'cancelled']);
         
         return new EscrowResponse(
             success: true,
@@ -833,9 +1090,12 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== TRANSFERÊNCIAS E SAQUES ====================
     
+    /**
+     * FakeBank: transfer (simulador em arquivo).
+    */
     public function transfer(TransferRequest $request): TransferResponse
     {
-        $transferId = 'FAKE_TRANSFER_' . uniqid();
+        $transferId = 'FAKE_TRANSFER_' . bin2hex(random_bytes(8));
         
         $data = [
             'amount' => $request->money->amount(),
@@ -855,9 +1115,12 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: scheduleTransfer (simulador em arquivo).
+    */
     public function scheduleTransfer(TransferRequest $request, string $date): TransferResponse
     {
-        $transferId = 'FAKE_TRANSFER_' . uniqid();
+        $transferId = 'FAKE_TRANSFER_' . bin2hex(random_bytes(8));
         
         $data = [
             'amount' => $request->money->amount(),
@@ -878,6 +1141,9 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: cancelScheduledTransfer (simulador em arquivo).
+    */
     public function cancelScheduledTransfer(string $transferId): TransferResponse
     {
         $transfer = $this->storage->get('transfers', $transferId);
@@ -902,9 +1168,12 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== LINK DE PAGAMENTO ====================
     
+    /**
+     * FakeBank: createPaymentLink (simulador em arquivo).
+    */
     public function createPaymentLink(PaymentLinkRequest $request): PaymentLinkResponse
     {
-        $linkId = 'FAKE_LINK_' . uniqid();
+        $linkId = 'FAKE_LINK_' . bin2hex(random_bytes(8));
         
         $data = [
             'amount' => $request->amount,
@@ -925,6 +1194,9 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: getPaymentLink (simulador em arquivo).
+    */
     public function getPaymentLink(string $linkId): PaymentLinkResponse
     {
         $link = $this->storage->get('payment_links', $linkId);
@@ -939,6 +1211,9 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: expirePaymentLink (simulador em arquivo).
+    */
     public function expirePaymentLink(string $linkId): PaymentLinkResponse
     {
         $link = $this->storage->get('payment_links', $linkId);
@@ -959,9 +1234,12 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== CLIENTES ====================
     
+    /**
+     * FakeBank: createCustomer (simulador em arquivo).
+    */
     public function createCustomer(CustomerRequest $request): CustomerResponse
     {
-        $customerId = 'FAKE_CUST_' . uniqid();
+        $customerId = 'FAKE_CUST_' . bin2hex(random_bytes(8));
         
         $data = [
             'name' => $request->name,
@@ -980,6 +1258,9 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: updateCustomer (simulador em arquivo).
+    */
     public function updateCustomer(string $customerId, array $data): CustomerResponse
     {
         $this->storage->update('customers', $customerId, $data);
@@ -992,6 +1273,9 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: getCustomer (simulador em arquivo).
+    */
     public function getCustomer(string $customerId): CustomerResponse
     {
         $customer = $this->storage->get('customers', $customerId);
@@ -1004,6 +1288,9 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: listCustomers (simulador em arquivo).
+    */
     public function listCustomers(array $filters = []): array
     {
         return $this->storage->find('customers', $filters);
@@ -1011,6 +1298,9 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== ANTIFRAUDE ====================
     
+    /**
+     * FakeBank: analyzeTransaction (simulador em arquivo).
+    */
     public function analyzeTransaction(string $transactionId): array
     {
         return [
@@ -1020,11 +1310,17 @@ class FakeBankGateway implements PaymentGatewayInterface
         ];
     }
 
+    /**
+     * FakeBank: addToBlacklist (simulador em arquivo).
+    */
     public function addToBlacklist(string $identifier, string $type): bool
     {
         return true;
     }
 
+    /**
+     * FakeBank: removeFromBlacklist (simulador em arquivo).
+    */
     public function removeFromBlacklist(string $identifier, string $type): bool
     {
         return true;
@@ -1032,20 +1328,29 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== WEBHOOKS ====================
     
+    /**
+     * FakeBank: registerWebhook (simulador em arquivo).
+    */
     public function registerWebhook(string $url, array $events): array
     {
         return [
-            'webhook_id' => 'FAKE_WEBHOOK_' . uniqid(),
+            'webhook_id' => 'FAKE_WEBHOOK_' . bin2hex(random_bytes(8)),
             'url' => $url,
             'events' => $events,
         ];
     }
 
+    /**
+     * FakeBank: listWebhooks (simulador em arquivo).
+    */
     public function listWebhooks(): array
     {
         return [];
     }
 
+    /**
+     * FakeBank: deleteWebhook (simulador em arquivo).
+    */
     public function deleteWebhook(string $webhookId): bool
     {
         return true;
@@ -1053,6 +1358,9 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== SALDO E CONCILIAÇÃO ====================
     
+    /**
+     * FakeBank: getBalance (simulador em arquivo).
+    */
     public function getBalance(): BalanceResponse
     {
         return new BalanceResponse(
@@ -1065,16 +1373,22 @@ class FakeBankGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * FakeBank: getSettlementSchedule (simulador em arquivo).
+    */
     public function getSettlementSchedule(array $filters = []): array
     {
         return [];
     }
 
+    /**
+     * FakeBank: anticipateReceivables (simulador em arquivo).
+    */
     public function anticipateReceivables(array $transactionIds): PaymentResponse
     {
         return PaymentResponse::create(
             success: true,
-            transactionId: 'FAKE_ANTICIPATION_' . uniqid(),
+            transactionId: 'FAKE_ANTICIPATION_' . bin2hex(random_bytes(8)),
             status: 'processing',
             amount: null,
             currency: 'BRL',
@@ -1085,16 +1399,21 @@ class FakeBankGateway implements PaymentGatewayInterface
 
     // ==================== HELPERS ====================
     
+    /**
+     * Bandeira por BIN (ordem importa: Elo antes de Visa, bins 4xxx).
+     * Utilitario de simulador: nao valida numero, so classifica prefixo.
+     */
     private function detectCardBrand(string $cardNumber): string
     {
         $cardNumber = preg_replace('/\D/', '', $cardNumber);
         
+        // Elo e Hipercard antes: tem BIN iniciado em 4/6 que a Visa captaria.
         $patterns = [
-            'visa' => '/^4/',
-            'mastercard' => '/^5[1-5]/',
-            'amex' => '/^3[47]/',
             'elo' => '/^(4011|4312|4389|4514|4576|5041|5066|5067|6277|6362|6363|6504|6505|6516)/',
             'hipercard' => '/^606282/',
+            'amex' => '/^3[47]/',
+            'mastercard' => '/^5[1-5]/',
+            'visa' => '/^4/',
         ];
         
         foreach ($patterns as $brand => $pattern) {

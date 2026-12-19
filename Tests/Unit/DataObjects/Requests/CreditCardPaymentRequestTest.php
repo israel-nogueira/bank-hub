@@ -35,7 +35,7 @@ class CreditCardPaymentRequestTest extends TestCase
 
         // Assert
         $this->assertInstanceOf(CreditCardPaymentRequest::class, $request);
-        $this->assertEquals($amount, $request->amount);
+        $this->assertEquals($amount, $request->money->amount());
         $this->assertEquals($cardNumber, $request->cardNumber);
         $this->assertEquals($cardHolder, $request->cardHolderName);
         $this->assertEquals($expiryMonth, $request->expiryMonth);

@@ -83,7 +83,7 @@ abstract class GatewayTestCase extends TestCase
 
         $this->assertTrue($response->success, 'PIX payment creation should succeed');
         $this->assertNotEmpty($response->transactionId, 'Transaction ID should not be empty');
-        $this->assertGreaterThan(0, $response->amount, 'Amount should be greater than 0');
+        $this->assertGreaterThan(0, $response->getAmount(), 'Amount should be greater than 0');
     }
 
     public function testGetPixQrCode(): void
@@ -311,7 +311,7 @@ abstract class GatewayTestCase extends TestCase
         $request = CustomerRequest::create(
             name: 'Test User',
             email: 'test@example.com',
-            taxId: '12345678909',
+            document: '12345678909',
             phone: '11999999999'
         );
 
@@ -329,7 +329,7 @@ abstract class GatewayTestCase extends TestCase
             $this->markTestSkipped('Gateway não suporta Payment Link');
         }
 
-        $request = PaymentLinkRequest::create(
+        $request = new PaymentLinkRequest(
             amount: 100.00,
             description: 'Test Payment Link'
         );
@@ -370,7 +370,7 @@ abstract class GatewayTestCase extends TestCase
         $balance = $this->gateway->getBalance();
 
         $this->assertTrue($balance->success, 'Get balance should succeed');
-        $this->assertGreaterThanOrEqual(0, $balance->available, 'Balance should be greater than or equal to 0');
+        $this->assertGreaterThanOrEqual(0, $balance->availableBalance, 'Balance should be greater than or equal to 0');
     }
 
     public function testRegisterWebhook(): void

@@ -28,7 +28,7 @@ class PixPaymentRequestTest extends TestCase
 
         // Assert
         $this->assertInstanceOf(PixPaymentRequest::class, $request);
-        $this->assertEquals($amount, $request->amount);
+        $this->assertEquals($amount, $request->getAmount());
         $this->assertEquals($pixKey, $request->pixKey);
         $this->assertEquals($description, $request->description);
     }

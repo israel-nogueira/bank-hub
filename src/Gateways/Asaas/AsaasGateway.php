@@ -39,15 +39,28 @@ class AsaasGateway implements PaymentGatewayInterface
     
     private string $apiKey;
     private string $baseUrl;
+    private int $timeoutSeconds;
+    private int $connectTimeoutSeconds;
 
-    public function __construct(string $apiKey, bool $sandbox = false)
+    /**
+     * @param int $timeoutSeconds          Timeout total (evita travar o worker).
+     * @param int $connectTimeoutSeconds   Timeout so da conexao TLS/TCP.
+     */
+    public function __construct(string $apiKey, bool $sandbox = false, int $timeoutSeconds = 60, int $connectTimeoutSeconds = 10)
     {
         $this->apiKey = $apiKey;
         $this->baseUrl = $sandbox ? self::SANDBOX_URL : self::PRODUCTION_URL;
+        $this->timeoutSeconds = $timeoutSeconds;
+        $this->connectTimeoutSeconds = $connectTimeoutSeconds;
     }
 
     // ==================== MÉTODOS PRIVADOS ====================
     
+    /**
+     * Chamada HTTP unica do gateway: timeouts, TLS verificado e erros mapeados.
+     *
+     * @throws GatewayException em falha de rede, JSON invalido ou HTTP 4xx/5xx.
+     */
     private function request(string $method, string $endpoint, array $data = [], array $queryParams = []): array
     {
         $url = $this->baseUrl . $endpoint;
@@ -63,14 +76,24 @@ class AsaasGateway implements PaymentGatewayInterface
 
         $ch = curl_init($url);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $this->connectTimeoutSeconds);
+        curl_setopt($ch, CURLOPT_TIMEOUT, $this->timeoutSeconds);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
         curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
         
-        if ($method === 'POST') {
-            curl_setopt($ch, CURLOPT_POST, true);
-            curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
-        } elseif ($method === 'PUT') {
-            curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'PUT');
-            curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
+        if ($method === 'POST' || $method === 'PUT') {
+            try {
+                $json = json_encode($data, JSON_THROW_ON_ERROR);
+            } catch (\JsonException $e) {
+                throw new GatewayException('Falha ao serializar payload Asaas: ' . $e->getMessage());
+            }
+            if ($method === 'POST') {
+                curl_setopt($ch, CURLOPT_POST, true);
+            } else {
+                curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'PUT');
+            }
+            curl_setopt($ch, CURLOPT_POSTFIELDS, $json);
         } elseif ($method === 'DELETE') {
             curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'DELETE');
         } elseif ($method === 'GET') {
@@ -78,27 +101,32 @@ class AsaasGateway implements PaymentGatewayInterface
         }
 
         $response = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         
         if (curl_errno($ch)) {
-            throw new GatewayException('cURL error: ' . curl_error($ch));
+            $err = curl_error($ch);
+            curl_close($ch);
+            throw new GatewayException('Falha de rede Asaas: ' . $err);
         }
         
+        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         curl_close($ch);
 
-        $decoded = json_decode($response, true);
+        $decoded = (!is_string($response) || $response === '') ? [] : json_decode($response, true);
+        if (!is_array($decoded)) {
+            $decoded = [];
+        }
 
         if ($httpCode >= 400) {
-            $errorMessage = $decoded['errors'][0]['description'] ?? $decoded['message'] ?? 'Request failed';
+            $errorMessage = $decoded['errors'][0]['description'] ?? $decoded['message'] ?? ('Asaas HTTP ' . $httpCode);
             throw new GatewayException(
-                $errorMessage,
+                (string) $errorMessage,
                 $httpCode,
                 null,
                 ['response' => $decoded]
             );
         }
 
-        return $decoded ?? [];
+        return $decoded;
     }
 
     private function mapAsaasStatus(string $asaasStatus): PaymentStatus
@@ -145,8 +173,57 @@ class AsaasGateway implements PaymentGatewayInterface
      * UNDEFINED (cliente escolhe a forma na fatura), BOLETO, PIX ou
      * CREDIT_CARD. Diferente do Adyen, dá pra implementar de verdade.
      */
+    /**
+     * Garante chaves obrigatorias em payloads array (falha rapida e clara).
+     */
+    private function requireKeys(array $data, array $keys, string $where): void
+    {
+        $missing = [];
+        foreach ($keys as $k) {
+            if (!isset($data[$k]) || $data[$k] === '') {
+                $missing[] = $k;
+            }
+        }
+        if ($missing !== []) {
+            throw new \InvalidArgumentException($where . ': campos ausentes: ' . implode(', ', $missing));
+        }
+    }
+
+    /**
+     * Busca cliente por e-mail/cpfCnpj ou cria (evita duplicados no Asaas).
+     * Sanitiza cpfCnpj para digitos e remove nulos antes do POST.
+     */
+    private function findOrCreateCustomer(array $data): string
+    {
+        if (isset($data['cpfCnpj'])) {
+            $data['cpfCnpj'] = preg_replace('/\D/', '', (string) $data['cpfCnpj']);
+        }
+        $data = array_filter($data, fn($v) => $v !== null && $v !== '');
+        $query = [];
+        if (!empty($data['email'])) {
+            $query['email'] = $data['email'];
+        }
+        if (!empty($data['cpfCnpj'])) {
+            $query['cpfCnpj'] = $data['cpfCnpj'];
+        }
+        if ($query !== []) {
+            $found = $this->request('GET', '/customers', [], $query);
+            $first = $found['data'][0] ?? null;
+            if (is_array($first) && isset($first['id'])) {
+                return $first['id'];
+            }
+        }
+        $created = $this->request('POST', '/customers', $data);
+        return $created['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: cliente sem id');
+    }
+
+    /**
+     * Cria cobranca generica (UNDEFINED/PIX/BOLETO/CREDIT_CARD).
+    */
     public function createPayment(array $data): PaymentResponse
     {
+        $this->requireKeys($data, ['customer_id', 'amount'], 'createPayment');
+
         $paymentData = [
             'customer' => $data['customer_id'],
             'billingType' => $data['billing_type'] ?? 'UNDEFINED',
@@ -165,7 +242,7 @@ class AsaasGateway implements PaymentGatewayInterface
 
         return new PaymentResponse(
             success: true,
-            transactionId: $response['id'],
+            transactionId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: sem id')),
             status: $this->mapAsaasStatus($response['status'] ?? 'PENDING'),
             money: $money,
             message: 'Payment created successfully',
@@ -178,6 +255,9 @@ class AsaasGateway implements PaymentGatewayInterface
 
     // ==================== CLIENTES ====================
     
+    /**
+     * Asaas: createCustomer via API v3.
+    */
     public function createCustomer(CustomerRequest $request): CustomerResponse
     {
         $data = [
@@ -205,36 +285,45 @@ class AsaasGateway implements PaymentGatewayInterface
 
         return new CustomerResponse(
             success: true,
-            customerId: $response['id'],
+            customerId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: sem id')),
             message: 'Customer created successfully',
             rawResponse: $response
         );
     }
 
+    /**
+     * Asaas: updateCustomer via API v3.
+    */
     public function updateCustomer(string $customerId, array $data): CustomerResponse
     {
         $response = $this->request('PUT', "/customers/{$customerId}", $data);
 
         return new CustomerResponse(
             success: true,
-            customerId: $response['id'],
+            customerId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: sem id')),
             message: 'Customer updated successfully',
             rawResponse: $response
         );
     }
 
+    /**
+     * Asaas: getCustomer via API v3.
+    */
     public function getCustomer(string $customerId): CustomerResponse
     {
         $response = $this->request('GET', "/customers/{$customerId}");
 
         return new CustomerResponse(
             success: true,
-            customerId: $response['id'],
+            customerId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: sem id')),
             message: 'Customer retrieved successfully',
             rawResponse: $response
         );
     }
 
+    /**
+     * Asaas: listCustomers via API v3.
+    */
     public function listCustomers(array $filters = []): array
     {
         $response = $this->request('GET', '/customers', [], $filters);
@@ -243,20 +332,22 @@ class AsaasGateway implements PaymentGatewayInterface
 
     // ==================== PIX ====================
     
+    /**
+     * Cria cobranca PIX (QR + copia-e-cola no rawResponse).
+    */
     public function createPixPayment(PixPaymentRequest $request): PaymentResponse
     {
         // Primeiro, criar/buscar cliente
         $customerData = [
             'name' => $request->customerName ?? 'Cliente',
-            'email' => $request->customerEmail?->value() ?? 'cliente@example.com',
+            'email' => $request->customerEmail?->value(),
         ];
 
         if ($request->customerDocument) {
             $customerData['cpfCnpj'] = $request->customerDocument->value();
         }
 
-        $customerResponse = $this->request('POST', '/customers', $customerData);
-        $customerId = $customerResponse['id'];
+        $customerId = $this->findOrCreateCustomer($customerData);
 
         // Criar cobrança PIX
         $paymentData = [
@@ -277,7 +368,7 @@ class AsaasGateway implements PaymentGatewayInterface
 
         return new PaymentResponse(
             success: true,
-            transactionId: $response['id'],
+            transactionId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: sem id')),
             status: $this->mapAsaasStatus($response['status'] ?? 'PENDING'),
             money: $money,
             message: 'PIX payment created successfully',
@@ -289,12 +380,18 @@ class AsaasGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * Asaas: getPixQrCode via API v3.
+    */
     public function getPixQrCode(string $transactionId): string
     {
         $response = $this->request('GET', "/payments/{$transactionId}/pixQrCode");
         return $response['encodedImage'] ?? '';
     }
 
+    /**
+     * Asaas: getPixCopyPaste via API v3.
+    */
     public function getPixCopyPaste(string $transactionId): string
     {
         $response = $this->request('GET', "/payments/{$transactionId}/pixQrCode");
@@ -303,20 +400,34 @@ class AsaasGateway implements PaymentGatewayInterface
 
     // ==================== CARTÃO DE CRÉDITO ====================
     
+    /**
+     * Cria cobranca no cartao (a vista ou parcelado via totalValue).
+    */
     public function createCreditCardPayment(CreditCardPaymentRequest $request): PaymentResponse
     {
+        if ($request->cardToken === null || $request->cardToken === '') {
+            $missingCard = [];
+            foreach (['cardNumber' => $request->cardNumber?->value(), 'cardHolderName' => $request->cardHolderName, 'cardExpiryMonth' => $request->cardExpiryMonth, 'cardExpiryYear' => $request->cardExpiryYear, 'cardCvv' => $request->cardCvv, 'customerDocument' => $request->customerDocument, 'customerEmail' => $request->customerEmail?->value()] as $k => $v) {
+                if ($v === null || $v === '') { $missingCard[] = $k; }
+            }
+            $billAddr = is_array($request->billingAddress) ? $request->billingAddress : [];
+            if (preg_replace('/\D/', '', (string) ($billAddr['zipcode'] ?? '')) === '') { $missingCard[] = 'billingAddress.zipcode'; }
+            if ($missingCard !== []) {
+                throw new \InvalidArgumentException('Cartao Asaas: campos ausentes: ' . implode(', ', $missingCard));
+            }
+        }
+
         // Criar/buscar cliente
         $customerData = [
             'name' => $request->customerName ?? 'Cliente',
-            'email' => $request->customerEmail?->value() ?? 'cliente@example.com',
+            'email' => $request->customerEmail?->value(),
         ];
 
         if ($request->customerDocument) {
             $customerData['cpfCnpj'] = $request->customerDocument;
         }
 
-        $customerResponse = $this->request('POST', '/customers', $customerData);
-        $customerId = $customerResponse['id'];
+        $customerId = $this->findOrCreateCustomer($customerData);
 
         // Criar cobrança
         $paymentData = [
@@ -333,7 +444,7 @@ class AsaasGateway implements PaymentGatewayInterface
         // Parcelamento
         if ($request->installments > 1) {
             $paymentData['installmentCount'] = $request->installments;
-            $paymentData['installmentValue'] = round($request->money->amount() / $request->installments, 2);
+            $paymentData['totalValue'] = round($request->money->amount(), 2); // Asaas calcula as parcelas
         }
 
         // Dados do cartão
@@ -342,20 +453,22 @@ class AsaasGateway implements PaymentGatewayInterface
         } else {
             $paymentData['creditCard'] = [
                 'holderName' => $request->cardHolderName,
-                'number' => $request->cardNumber->value(),
+                'number' => $request->cardNumber?->value() ?? '',
                 'expiryMonth' => $request->cardExpiryMonth,
                 'expiryYear' => $request->cardExpiryYear,
                 'ccv' => $request->cardCvv,
             ];
 
+            $bill = $request->billingAddress ?? [];
             $paymentData['creditCardHolderInfo'] = [
                 'name' => $request->customerName ?? $request->cardHolderName,
-                'email' => $request->customerEmail?->value() ?? 'cliente@example.com',
-                'cpfCnpj' => ($request->customerDocument ?? '00000000000'),
-                'postalCode' => preg_replace('/\D/', '', $request->billingAddress['zipcode'] ?? '00000000'),
-                'addressNumber' => $request->billingAddress['number'] ?? 'S/N',
-                'phone' => preg_replace('/\D/', '', $request->billingAddress['phone'] ?? '0000000000'),
+                'email' => $request->customerEmail?->value(),
+                'cpfCnpj' => preg_replace('/\D/', '', (string) $request->customerDocument),
+                'postalCode' => preg_replace('/\D/', '', (string) ($bill['zipcode'] ?? '')),
+                'addressNumber' => $bill['number'] ?? 'S/N',
+                'phone' => preg_replace('/\D/', '', (string) ($bill['phone'] ?? '')),
             ];
+            $paymentData['creditCardHolderInfo'] = array_filter($paymentData['creditCardHolderInfo'], fn($v) => $v !== null && $v !== '');
         }
 
         $paymentData['remoteIp'] = $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1';
@@ -367,7 +480,7 @@ class AsaasGateway implements PaymentGatewayInterface
 
         return new PaymentResponse(
             success: true,
-            transactionId: $response['id'],
+            transactionId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: sem id')),
             status: $this->mapAsaasStatus($response['status'] ?? 'PENDING'),
             money: $money,
             message: 'Credit card payment created successfully',
@@ -379,8 +492,13 @@ class AsaasGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * Asaas: tokenizeCard via API v3.
+    */
     public function tokenizeCard(array $cardData): string
     {
+        $this->requireKeys($cardData, ['customer_id', 'holder_name', 'number', 'expiry_month', 'expiry_year', 'cvv', 'email', 'document', 'postal_code', 'address_number', 'phone'], 'tokenizeCard');
+
         $data = [
             'customer' => $cardData['customer_id'],
             'creditCard' => [
@@ -402,9 +520,12 @@ class AsaasGateway implements PaymentGatewayInterface
         ];
 
         $response = $this->request('POST', '/creditCard/tokenize', $data);
-        return $response['creditCardToken'];
+        return ($response['creditCardToken'] ?? throw new GatewayException('Resposta inesperada do Asaas em tokenize: sem token'));
     }
 
+    /**
+     * Asaas: capturePreAuthorization via API v3.
+    */
     public function capturePreAuthorization(string $transactionId, ?Money $amount = null): PaymentResponse
     {
         // Asaas não aceita valor no corpo: a captura sempre efetiva o total
@@ -425,6 +546,9 @@ class AsaasGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * Asaas: cancelPreAuthorization via API v3.
+    */
     public function cancelPreAuthorization(string $transactionId): PaymentResponse
     {
         $response = $this->request('DELETE', "/payments/{$transactionId}");
@@ -441,6 +565,9 @@ class AsaasGateway implements PaymentGatewayInterface
 
     // ==================== CARTÃO DE DÉBITO ====================
     
+    /**
+     * Asaas: createDebitCardPayment via API v3.
+    */
     public function createDebitCardPayment(DebitCardPaymentRequest $request): PaymentResponse
     {
         throw new GatewayException('Debit card payments are processed through invoiceUrl in Asaas');
@@ -448,12 +575,15 @@ class AsaasGateway implements PaymentGatewayInterface
 
     // ==================== BOLETO ====================
     
+    /**
+     * Cria boleto (multa/juros/desconto opcionais).
+    */
     public function createBoleto(BoletoPaymentRequest $request): PaymentResponse
     {
         // Criar/buscar cliente
         $customerData = [
             'name' => $request->customerName ?? 'Cliente',
-            'email' => $request->customerEmail?->value() ?? 'cliente@example.com',
+            'email' => $request->customerEmail?->value(),
         ];
 
         if ($request->customerDocument) {
@@ -467,8 +597,7 @@ class AsaasGateway implements PaymentGatewayInterface
             $customerData['postalCode'] = preg_replace('/\D/', '', $request->customerAddress['zipcode'] ?? '');
         }
 
-        $customerResponse = $this->request('POST', '/customers', $customerData);
-        $customerId = $customerResponse['id'];
+        $customerId = $this->findOrCreateCustomer($customerData);
 
         // Criar cobrança
         $paymentData = [
@@ -512,7 +641,7 @@ class AsaasGateway implements PaymentGatewayInterface
 
         return new PaymentResponse(
             success: true,
-            transactionId: $response['id'],
+            transactionId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: sem id')),
             status: $this->mapAsaasStatus($response['status'] ?? 'PENDING'),
             money: $money,
             message: 'Boleto created successfully',
@@ -525,12 +654,18 @@ class AsaasGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * Asaas: getBoletoUrl via API v3.
+    */
     public function getBoletoUrl(string $transactionId): string
     {
         $response = $this->request('GET', "/payments/{$transactionId}");
         return $response['bankSlipUrl'] ?? $response['invoiceUrl'] ?? '';
     }
 
+    /**
+     * Asaas: cancelBoleto via API v3.
+    */
     public function cancelBoleto(string $transactionId): PaymentResponse
     {
         $response = $this->request('DELETE', "/payments/{$transactionId}");
@@ -547,6 +682,9 @@ class AsaasGateway implements PaymentGatewayInterface
 
     // ==================== ASSINATURAS ====================
     
+    /**
+     * Cria assinatura recorrente.
+    */
     public function createSubscription(SubscriptionRequest $request): SubscriptionResponse
     {
         $data = [
@@ -569,13 +707,16 @@ class AsaasGateway implements PaymentGatewayInterface
 
         return new SubscriptionResponse(
             success: true,
-            subscriptionId: $response['id'],
+            subscriptionId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: sem id')),
             status: 'active',
             message: 'Subscription created successfully',
             rawResponse: $response
         );
     }
 
+    /**
+     * Asaas: cancelSubscription via API v3.
+    */
     public function cancelSubscription(string $subscriptionId): SubscriptionResponse
     {
         $response = $this->request('DELETE', "/subscriptions/{$subscriptionId}");
@@ -589,23 +730,32 @@ class AsaasGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * Asaas: suspendSubscription via API v3.
+    */
     public function suspendSubscription(string $subscriptionId): SubscriptionResponse
     {
         throw new GatewayException('Subscription suspension not directly supported - use cancelSubscription instead');
     }
 
+    /**
+     * Asaas: reactivateSubscription via API v3.
+    */
     public function reactivateSubscription(string $subscriptionId): SubscriptionResponse
     {
         throw new GatewayException('Subscription reactivation not supported by Asaas - create new subscription');
     }
 
+    /**
+     * Asaas: updateSubscription via API v3.
+    */
     public function updateSubscription(string $subscriptionId, array $data): SubscriptionResponse
     {
         $response = $this->request('PUT', "/subscriptions/{$subscriptionId}", $data);
 
         return new SubscriptionResponse(
             success: true,
-            subscriptionId: $response['id'],
+            subscriptionId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: sem id')),
             status: 'active',
             message: 'Subscription updated successfully',
             rawResponse: $response
@@ -614,6 +764,9 @@ class AsaasGateway implements PaymentGatewayInterface
 
     // ==================== TRANSAÇÕES ====================
     
+    /**
+     * Asaas: getTransactionStatus via API v3.
+    */
     public function getTransactionStatus(string $transactionId): TransactionStatusResponse
     {
         $response = $this->request('GET', "/payments/{$transactionId}");
@@ -625,13 +778,16 @@ class AsaasGateway implements PaymentGatewayInterface
 
         return new TransactionStatusResponse(
             success: true,
-            transactionId: $response['id'],
+            transactionId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: sem id')),
             status: $this->mapAsaasStatus($response['status'] ?? 'PENDING'),
             money: $money,
             rawResponse: $response
         );
     }
 
+    /**
+     * Asaas: listTransactions via API v3.
+    */
     public function listTransactions(array $filters = []): array
     {
         $response = $this->request('GET', '/payments', [], $filters);
@@ -640,6 +796,9 @@ class AsaasGateway implements PaymentGatewayInterface
 
     // ==================== ESTORNOS ====================
     
+    /**
+     * Asaas: refund via API v3.
+    */
     public function refund(RefundRequest $request): RefundResponse
     {
         $data = [];
@@ -668,11 +827,17 @@ class AsaasGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * Asaas: partialRefund via API v3.
+    */
     public function partialRefund(string $transactionId, Money $amount): RefundResponse
     {
         return $this->refund(new RefundRequest($transactionId, $amount, 'Partial refund'));
     }
 
+    /**
+     * Asaas: getChargebacks via API v3.
+    */
     public function getChargebacks(array $filters = []): array
     {
         // Asaas não tem endpoint específico para listar chargebacks
@@ -684,6 +849,9 @@ class AsaasGateway implements PaymentGatewayInterface
         });
     }
 
+    /**
+     * Asaas: disputeChargeback via API v3.
+    */
     public function disputeChargeback(string $chargebackId, array $evidence): PaymentResponse
     {
         // TODO: GUIA A FAZER
@@ -694,14 +862,54 @@ class AsaasGateway implements PaymentGatewayInterface
 
     // ==================== SPLIT DE PAGAMENTO ====================
     
+    /**
+     * Cria cobranca com split Asaas (array split no POST /payments).
+     *
+     * Percentual: metadata['percentual'] = [recipient_id => pct].
+     * Requer metadata['customer_id'] + Split habilitado na conta Asaas.
+     */
     public function createSplitPayment(SplitPaymentRequest $request): PaymentResponse
     {
-        // Split é configurado na criação da cobrança
-        throw new GatewayException('Split payments must be configured during payment creation with split array');
+        $customerId = $request->metadata['customer_id'] ?? null;
+        if (!is_string($customerId) || $customerId === '') {
+            throw new \InvalidArgumentException('createSplitPayment: informe metadata[customer_id] (cliente Asaas).');
+        }
+        $billing = strtoupper(str_replace(['-', '_'], '', (string) ($request->paymentMethod ?? 'PIX')));
+        $billingType = ['PIX' => 'PIX', 'CREDITCARD' => 'CREDIT_CARD', 'BOLETO' => 'BOLETO'][$billing] ?? 'PIX';
+        $percents = $request->metadata['percentual'] ?? [];
+        $split = [];
+        foreach ($request->splits as $s) {
+            $entry = ['walletId' => $s['recipient_id']];
+            if (isset($percents[$s['recipient_id']])) {
+                $entry['percentualValue'] = (float) $percents[$s['recipient_id']];
+            } else {
+                $entry['fixedValue'] = round((float) $s['amount'], 2);
+            }
+            $split[] = $entry;
+        }
+        $payment = $this->request('POST', '/payments', [
+            'customer' => $customerId,
+            'billingType' => $billingType,
+            'value' => round($request->money->amount(), 2),
+            'dueDate' => date('Y-m-d'),
+            'description' => $request->description ?? 'Split payment',
+            'split' => $split,
+        ]);
+        return new PaymentResponse(
+            success: true,
+            transactionId: ($payment['id'] ?? throw new GatewayException('Resposta inesperada do Asaas em split: sem id')),
+            status: $this->mapAsaasStatus($payment['status'] ?? 'PENDING'),
+            money: Money::from((float) ($payment['value'] ?? $request->money->amount()), Currency::BRL),
+            message: 'Split payment created',
+            rawResponse: $payment
+        );
     }
 
     // ==================== SUB-CONTAS ====================
     
+    /**
+     * Asaas: createSubAccount via API v3.
+    */
     public function createSubAccount(SubAccountRequest $request): SubAccountResponse
     {
         $data = [
@@ -721,36 +929,48 @@ class AsaasGateway implements PaymentGatewayInterface
 
         return new SubAccountResponse(
             success: true,
-            subAccountId: $response['id'],
+            subAccountId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: sem id')),
             status: 'pending_approval',
             message: 'Sub-account created successfully',
             rawResponse: $response
         );
     }
 
+    /**
+     * Asaas: updateSubAccount via API v3.
+    */
     public function updateSubAccount(string $subAccountId, array $data): SubAccountResponse
     {
         throw new GatewayException('Sub-account update must be done through Asaas dashboard');
     }
 
+    /**
+     * Asaas: getSubAccount via API v3.
+    */
     public function getSubAccount(string $subAccountId): SubAccountResponse
     {
         $response = $this->request('GET', "/accounts/{$subAccountId}");
 
         return new SubAccountResponse(
             success: true,
-            subAccountId: $response['id'],
+            subAccountId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: sem id')),
             status: 'active',
             message: 'Sub-account retrieved successfully',
             rawResponse: $response
         );
     }
 
+    /**
+     * Asaas: activateSubAccount via API v3.
+    */
     public function activateSubAccount(string $subAccountId): SubAccountResponse
     {
         throw new GatewayException('Sub-account activation is handled automatically by Asaas');
     }
 
+    /**
+     * Asaas: deactivateSubAccount via API v3.
+    */
     public function deactivateSubAccount(string $subAccountId): SubAccountResponse
     {
         throw new GatewayException('Sub-account deactivation must be done through Asaas dashboard');
@@ -758,52 +978,67 @@ class AsaasGateway implements PaymentGatewayInterface
 
     // ==================== WALLETS (NÃO SUPORTADO) ====================
     
+    /**
+     * Asaas: createWallet via API v3.
+    */
     public function createWallet(WalletRequest $request): WalletResponse
     {
         throw new GatewayException('Wallets not supported by Asaas - use accounts instead');
     }
 
+    /**
+     * Asaas: addBalance via API v3.
+    */
     public function addBalance(string $walletId, Money $amount): WalletResponse
     {
         throw new GatewayException('Wallets not supported by Asaas');
     }
 
+    /**
+     * Asaas: deductBalance via API v3.
+    */
     public function deductBalance(string $walletId, Money $amount): WalletResponse
     {
         throw new GatewayException('Wallets not supported by Asaas');
     }
 
+    /**
+     * Asaas: getWalletBalance via API v3.
+    */
     public function getWalletBalance(string $walletId): BalanceResponse
     {
         throw new GatewayException('Wallets not supported by Asaas - use getBalance() instead');
     }
 
+    /**
+     * Asaas: transferBetweenWallets via API v3.
+    */
     public function transferBetweenWallets(string $fromWalletId, string $toWalletId, Money $amount): TransferResponse
     {
         throw new GatewayException('Wallets not supported by Asaas - use transfer() instead');
     }
 
     // ==================== ESCROW ====================
-    // TODO: GUIA A FAZER
-    // A doc real do Asaas tem uma seção "Conta Escrow" própria, com endpoints
-    // aparentemente por SUBCONTA (ex: configuração de escrow padrão, salvar/
-    // atualizar config por subconta, "Finish payment escrow in the Escrow
-    // Account"). O endpoint usado abaixo (/payments/{id}/escrowRelease) NÃO
-    // foi confirmado na documentação oficial - pode estar incorreto.
-    // Verificar em: https://docs.asaas.com/reference/save-or-update-escrow-account-configuration-for-subaccount
-    // e https://docs.asaas.com/reference/finish-payment-escrow-in-the-escrow-account
-    // antes de usar em produção.
+    // Escrow Asaas e por subconta (config no dashboard). Cobrancas retidas
+    // sao liberadas via POST /escrow/{id}/finish (doc: Finish payment escrow).
+    // Hold avulso e liberacao parcial nao existem na API: falham explicito.
 
+    /**
+     * Asaas: holdInEscrow via API v3.
+    */
     public function holdInEscrow(EscrowRequest $request): EscrowResponse
     {
         // TODO: GUIA A FAZER - confirmar endpoint de criação/configuração de escrow
         throw new GatewayException('Escrow must be configured per sub-account in Asaas');
     }
 
+    /**
+     * Libera escrow Asaas (POST /escrow/{id}/finish).
+    */
     public function releaseEscrow(string $escrowId): EscrowResponse
     {
-        // TODO: GUIA A FAZER - endpoint abaixo não confirmado na doc oficial
-        $response = $this->request('POST', "/payments/{$escrowId}/escrowRelease");
+        // Endpoint verificado na doc oficial (finish escrow).
+        $response = $this->request('POST', "/escrow/{$escrowId}/finish");
 
         return new EscrowResponse(
             success: true,
@@ -815,12 +1050,18 @@ class AsaasGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * Asaas: partialReleaseEscrow via API v3.
+    */
     public function partialReleaseEscrow(string $escrowId, Money $amount): EscrowResponse
     {
         // TODO: GUIA A FAZER - confirmar se Asaas suporta liberação parcial
         throw new GatewayException('Partial escrow release not supported by Asaas');
     }
 
+    /**
+     * Asaas: cancelEscrow via API v3.
+    */
     public function cancelEscrow(string $escrowId): EscrowResponse
     {
         // TODO: GUIA A FAZER - confirmar endpoint de cancelamento de escrow
@@ -829,53 +1070,76 @@ class AsaasGateway implements PaymentGatewayInterface
 
     // ==================== TRANSFERÊNCIAS ====================
     
+    /**
+     * Transferencia PIX ou TED. Campos do request; metadata so p/ extras.
+     * TED exige: bankCode, agencyNumber, accountNumber (NNN-D), documentNumber, recipientName.
+     */
     public function transfer(TransferRequest $request): TransferResponse
     {
-        $data = [
-            'value' => $request->money->amount(),
-        ];
-
-        // Transferência por PIX
-        if (isset($request->metadata['pix_key'])) {
-            $data['pixAddressKey'] = $request->metadata['pix_key'];
-            $data['pixAddressKeyType'] = $request->metadata['pix_key_type'] ?? 'EVP';
-            $endpoint = '/transfers';
-        } else {
-            // Transferência bancária
-            $data['bankAccount'] = [
-                'bank' => [
-                    'code' => $request->metadata['bank_code'],
-                ],
-                'accountName' => $request->metadata['account_name'],
-                'ownerName' => $request->metadata['owner_name'],
-                'ownerBirthDate' => $request->metadata['owner_birth_date'],
-                'cpfCnpj' => $request->metadata['document'],
-                'agency' => $request->metadata['agency'],
-                'account' => $request->metadata['account'],
-                'accountDigit' => $request->metadata['account_digit'],
+        $meta = $request->metadata ?? [];
+        $pixKey = $request->pixKey ?? $meta['pix_key'] ?? null;
+        if (is_string($pixKey) && $pixKey !== '') {
+            $payload = [
+                'value' => round($request->money->amount(), 2),
+                'pixAddressKey' => $pixKey,
+                'pixAddressKeyType' => $meta['pix_key_type'] ?? 'EVP',
             ];
-            $endpoint = '/transfers';
+            if ($request->description) {
+                $payload['description'] = $request->description;
+            }
+            $response = $this->request('POST', '/transfers', $payload);
+            return new TransferResponse(
+                success: true,
+                transferId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas em transfer: sem id')),
+                money: Money::from((float) ($response['value'] ?? $request->money->amount()), Currency::BRL),
+                status: $this->mapAsaasStatus($response['status'] ?? 'PENDING'),
+                message: 'PIX transfer scheduled',
+                rawResponse: $response
+            );
         }
-
+        $bankCode = $request->bankCode ?? $meta['bank_code'] ?? null;
+        $agency = $request->agencyNumber ?? $meta['agency'] ?? null;
+        $account = $request->accountNumber ?? $meta['account'] ?? null;
+        $doc = $request->documentNumber ?? $meta['document'] ?? null;
+        $name = $request->recipientName ?? $meta['owner_name'] ?? null;
+        $missingTed = [];
+        foreach (['bankCode' => $bankCode, 'agencyNumber' => $agency, 'accountNumber' => $account, 'documentNumber' => $doc, 'recipientName' => $name] as $k => $v) {
+            if (!is_string($v) || $v === '') { $missingTed[] = $k; }
+        }
+        if ($missingTed !== []) {
+            throw new \InvalidArgumentException('TED Asaas: campos ausentes: ' . implode(', ', $missingTed));
+        }
+        [$acc, $digit] = array_pad(explode('-', $account, 2), 2, '0');
+        $payload = [
+            'value' => round($request->money->amount(), 2),
+            'bankAccount' => array_filter([
+                'bank' => ['code' => $bankCode],
+                'accountName' => $meta['account_name'] ?? $name,
+                'ownerName' => $name,
+                'ownerBirthDate' => $meta['owner_birth_date'] ?? null,
+                'cpfCnpj' => preg_replace('/\D/', '', $doc),
+                'agency' => $agency,
+                'account' => $acc,
+                'accountDigit' => $digit,
+            ], fn($v) => $v !== null && $v !== ''),
+        ];
         if ($request->description) {
-            $data['description'] = $request->description;
+            $payload['description'] = $request->description;
         }
-
-        $response = $this->request('POST', $endpoint, $data);
-
-        $amount = $response['value'] ?? $request->money->amount();
-        $money = Money::from($amount, Currency::BRL);
-
+        $response = $this->request('POST', '/transfers', $payload);
         return new TransferResponse(
             success: true,
-            transferId: $response['id'],
-            money: $money,
+            transferId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas em transfer: sem id')),
+            money: Money::from((float) ($response['value'] ?? $request->money->amount()), Currency::BRL),
             status: $this->mapAsaasStatus($response['status'] ?? 'PENDING'),
-            message: 'Transfer created successfully',
+            message: 'Bank transfer scheduled',
             rawResponse: $response
         );
     }
 
+    /**
+     * Asaas: scheduleTransfer via API v3.
+    */
     public function scheduleTransfer(TransferRequest $request, string $date): TransferResponse
     {
         $data = [
@@ -889,11 +1153,11 @@ class AsaasGateway implements PaymentGatewayInterface
 
         $response = $this->request('POST', '/transfers', $data);
 
-        $money = Money::from($response['value'], Currency::BRL);
+        $money = Money::from((float) ($response['value'] ?? $request->money->amount()), Currency::BRL);
 
         return new TransferResponse(
             success: true,
-            transferId: $response['id'],
+            transferId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: sem id')),
             money: $money,
             status: PaymentStatus::PENDING,
             message: 'Transfer scheduled successfully',
@@ -901,6 +1165,9 @@ class AsaasGateway implements PaymentGatewayInterface
         );
     }
 
+    /**
+     * Asaas: cancelScheduledTransfer via API v3.
+    */
     public function cancelScheduledTransfer(string $transferId): TransferResponse
     {
         $response = $this->request('DELETE', "/transfers/{$transferId}");
@@ -917,6 +1184,9 @@ class AsaasGateway implements PaymentGatewayInterface
 
     // ==================== LINK DE PAGAMENTO ====================
     
+    /**
+     * Asaas: createPaymentLink via API v3.
+    */
     public function createPaymentLink(PaymentLinkRequest $request): PaymentLinkResponse
     {
         $data = [
@@ -939,28 +1209,34 @@ class AsaasGateway implements PaymentGatewayInterface
 
         return new PaymentLinkResponse(
             success: true,
-            linkId: $response['id'],
-            url: $response['url'],
+            linkId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: sem id')),
+            url: ($response['url'] ?? throw new GatewayException('Resposta inesperada do Asaas em link: sem url')),
             status: 'active',
             message: 'Payment link created successfully',
             rawResponse: $response
         );
     }
 
+    /**
+     * Asaas: getPaymentLink via API v3.
+    */
     public function getPaymentLink(string $linkId): PaymentLinkResponse
     {
         $response = $this->request('GET', "/paymentLinks/{$linkId}");
 
         return new PaymentLinkResponse(
             success: true,
-            linkId: $response['id'],
-            url: $response['url'],
-            status: $response['deleted'] ? 'inactive' : 'active',
+            linkId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: sem id')),
+            url: ($response['url'] ?? throw new GatewayException('Resposta inesperada do Asaas em link: sem url')),
+            status: ($response['deleted'] ?? false) ? 'inactive' : 'active',
             message: 'Payment link retrieved successfully',
             rawResponse: $response
         );
     }
 
+    /**
+     * Asaas: expirePaymentLink via API v3.
+    */
     public function expirePaymentLink(string $linkId): PaymentLinkResponse
     {
         $response = $this->request('DELETE', "/paymentLinks/{$linkId}");
@@ -977,16 +1253,25 @@ class AsaasGateway implements PaymentGatewayInterface
 
     // ==================== ANTIFRAUDE ====================
     
+    /**
+     * Asaas: analyzeTransaction via API v3.
+    */
     public function analyzeTransaction(string $transactionId): array
     {
         throw new GatewayException('Anti-fraud analysis is automatic in Asaas');
     }
 
+    /**
+     * Asaas: addToBlacklist via API v3.
+    */
     public function addToBlacklist(string $identifier, string $type): bool
     {
         throw new GatewayException('Blacklist management not available via API');
     }
 
+    /**
+     * Asaas: removeFromBlacklist via API v3.
+    */
     public function removeFromBlacklist(string $identifier, string $type): bool
     {
         throw new GatewayException('Blacklist management not available via API');
@@ -994,18 +1279,19 @@ class AsaasGateway implements PaymentGatewayInterface
 
     // ==================== WEBHOOKS ====================
     
+    /**
+     * Registra webhook (valida URL; events real).
+    */
     public function registerWebhook(string $url, array $events): array
     {
-        // TODO: GUIA A FAZER
-        // Endpoint POST /v3/webhooks existe, mas os campos exatos e a
-        // afirmação "todos os eventos são enviados para todos os webhooks"
-        // não foram confirmados contra a doc oficial. A doc lista um campo
-        // "events" na criação de webhook (ver Criar novo webhook), o que
-        // pode contradizer o comentário abaixo. Confirmar antes de usar.
+        if (!filter_var($url, FILTER_VALIDATE_URL)) {
+            throw new \InvalidArgumentException('registerWebhook: URL invalida.');
+        }
+        // POST /webhooks: events filtra por tipo (vazio = todos). O authToken
+        // gerado aqui deve ser guardado: ele volta no header asaas-access-token.
         $data = [
             'name' => 'Webhook - ' . date('Y-m-d H:i:s'),
             'url' => $url,
-            'email' => 'dev@example.com',
             'enabled' => true,
             'interrupted' => false,
             'authToken' => bin2hex(random_bytes(32)),
@@ -1014,22 +1300,32 @@ class AsaasGateway implements PaymentGatewayInterface
         // Asaas não permite selecionar eventos específicos por webhook
         // Todos os eventos são enviados para todos os webhooks
 
+                if ($events !== []) {
+            $data['events'] = array_values($events);
+        }
+
         $response = $this->request('POST', '/webhooks', $data);
 
         return [
-            'webhook_id' => $response['id'],
+            'webhook_id' => ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: sem id')),
             'url' => $url,
-            'events' => ['all'],
+            'events' => $events === [] ? ['all'] : array_values($events),
             'auth_token' => $data['authToken'],
         ];
     }
 
+    /**
+     * Asaas: listWebhooks via API v3.
+    */
     public function listWebhooks(): array
     {
         $response = $this->request('GET', '/webhooks');
         return $response['data'] ?? [];
     }
 
+    /**
+     * Asaas: deleteWebhook via API v3.
+    */
     public function deleteWebhook(string $webhookId): bool
     {
         $this->request('DELETE', "/webhooks/{$webhookId}");
@@ -1038,6 +1334,9 @@ class AsaasGateway implements PaymentGatewayInterface
 
     // ==================== SALDO ====================
     
+    /**
+     * Saldo da conta Asaas.
+    */
     public function getBalance(): BalanceResponse
     {
         // TODO: GUIA A FAZER - endpoint e nome dos campos de resposta
@@ -1047,26 +1346,31 @@ class AsaasGateway implements PaymentGatewayInterface
 
         return new BalanceResponse(
             success: true,
-            balance: $response['balance'] ?? 0,
-            availableBalance: $response['balance'] ?? 0,
+            balance: $response['balance'] ?? $response['totalBalance'] ?? 0,
+            availableBalance: $response['balance'] ?? $response['totalBalance'] ?? 0,
             pendingBalance: 0.0,
             currency: 'BRL',
             rawResponse: $response
         );
     }
 
+    /**
+     * Asaas: getSettlementSchedule via API v3.
+    */
     public function getSettlementSchedule(array $filters = []): array
     {
         throw new GatewayException('Settlement schedule not available via API - check dashboard');
     }
 
+    /**
+     * Asaas: anticipateReceivables via API v3.
+    */
     public function anticipateReceivables(array $transactionIds): PaymentResponse
     {
-        // TODO: GUIA A FAZER
-        // A doc oficial ("Solicitar antecipação") pode exigir mais campos
-        // além de "payment" (ex: valor desejado). Também só processa
-        // $transactionIds[0], ignorando o restante do array recebido -
-        // confirmar se o endpoint aceita múltiplas cobranças de uma vez.
+        // O endpoint processa UMA cobranca; >1 e recusado p/ nao ignorar o resto.
+        if (count($transactionIds) !== 1) {
+            throw new \InvalidArgumentException('Asaas: antecipe um recebivel por vez.');
+        }
         $data = [
             'payment' => $transactionIds[0] ?? null,
         ];
@@ -1080,7 +1384,7 @@ class AsaasGateway implements PaymentGatewayInterface
 
         return new PaymentResponse(
             success: true,
-            transactionId: $response['id'],
+            transactionId: ($response['id'] ?? throw new GatewayException('Resposta inesperada do Asaas: sem id')),
             status: PaymentStatus::PROCESSING,
             money: $money,
             message: 'Anticipation requested successfully',

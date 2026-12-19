@@ -179,7 +179,7 @@ class RequestFixtures
         $defaults = [
             'name' => 'Test User',
             'email' => 'test@example.com',
-            'taxId' => '12345678909',
+            'document' => '12345678909',
             'phone' => '11999999999',
         ];
 
@@ -188,7 +188,7 @@ class RequestFixtures
         return CustomerRequest::create(
             name: $data['name'],
             email: $data['email'],
-            taxId: $data['taxId'],
+            document: $data['document'],
             phone: $data['phone'] ?? null
         );
     }
@@ -205,7 +205,7 @@ class RequestFixtures
 
         $data = array_merge($defaults, $overrides);
 
-        return PaymentLinkRequest::create(
+        return new PaymentLinkRequest(
             amount: $data['amount'],
             description: $data['description'] ?? null
         );

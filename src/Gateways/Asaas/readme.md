@@ -660,6 +660,26 @@ echo "Webhook ID: " . $response['webhook_id'] . "\n";
 echo "Auth Token: " . $response['auth_token'] . "\n";
 ```
 
+### Validar notificacoes (authToken)
+
+O Asaas nao assina o payload: ele envia o `authToken` do webhook no header
+`asaas-access-token` de cada notificacao. Compare em tempo constante:
+
+```php
+use IsraelNogueira\PaymentHub\Webhooks\Signatures\AsaasAccessTokenValidator;
+
+$ok = (new AsaasAccessTokenValidator())->validate(
+    file_get_contents('php://input'),
+    $_SERVER['HTTP_ASAAS_ACCESS_TOKEN'] ?? '',
+    $authTokenSalvoNoCadastro
+);
+if (!$ok) { http_response_code(401); exit; }
+```
+
+Eventos uteis: `PAYMENT_CONFIRMED` (pago, saldo ainda indisponivel) e
+`PAYMENT_RECEIVED` (recebido, valor disponivel). Responda HTTP 200 rapido:
+processamento lento conta como falha e o Asaas retenta.
+
 ### Listar Webhooks
 
 ```php
