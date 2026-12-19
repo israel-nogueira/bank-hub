@@ -39,7 +39,7 @@ use DateTimeInterface;
 /**
  * ╔══════════════════════════════════════════════════════════════╗
  * ║                    ITAÚ GATEWAY                             ║
- * ║               PaymentHub — bank-hub                        ║
+ * ║                      PaymentHub                        ║
  * ╚══════════════════════════════════════════════════════════════╝
  *
  * Integração com a API do Itaú Unibanco (Itaú Developer Platform).
